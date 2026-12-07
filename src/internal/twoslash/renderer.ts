@@ -433,9 +433,21 @@ export function reconstructDocs(
   return result || undefined
 }
 
-function processHoverDocs(docs: string, markdownPatterns: RegExp[]): string {
+export function processHoverDocs(docs: string, markdownPatterns: RegExp[]): string {
   let processed = docs
-    // Remove inline JSDoc tags like {@link}
+    // Twoslash joins JSDoc display parts with newlines (`a \n{@link \nFoo\n}\n.`),
+    // so collapse them back to `a {@link Foo}.` (https://github.com/twoslashes/twoslash/issues/34)
+    .replace(/\n?(\{@link\w* )\n([^}]*)\n\}\n?/g, '$1$2}')
+    // Keep the text of {@link}, {@linkcode} and {@linkplain} tags
+    .replace(
+      /\{@link(code|plain)?\s+([^\s|}]+)\s*\|?\s*([^}]*?)\s*\}/g,
+      (_, kind: string | undefined, target: string, text: string) => {
+        if (/^\w+:\/\//.test(target)) return text ? `[${text}](${target})` : `<${target}>`
+        const code = kind === 'code' || (!kind && !text)
+        return code ? `\`${text || target}\`` : text || target
+      },
+    )
+    // Remove other inline JSDoc tags like {@inheritDoc}
     .replace(/\{@\w+\s+[^}]*\}/g, '')
     // Convert Rust-style reference links [`Foo`] to inline links if URL follows
     // e.g., [`Provider`](url) is already valid markdown

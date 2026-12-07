@@ -1,5 +1,10 @@
 import { expect, test } from 'vitest'
-import { defaultMarkdownPatterns, reconstructDocs, rustMarkdownPatterns } from './renderer.js'
+import {
+  defaultMarkdownPatterns,
+  processHoverDocs,
+  reconstructDocs,
+  rustMarkdownPatterns,
+} from './renderer.js'
 
 // Re-implement fixUnclosedCodeBlocks for testing (since it's not exported)
 function fixUnclosedCodeBlocks(markdown: string, patterns: RegExp[]): string {
@@ -433,4 +438,29 @@ test('reconstructDocs: handles multiple example tags', () => {
   expect(reconstructDocs(docs, tags)).toBe(
     'Description\n\n**Example**\n\n```ts\nexample1\n```\n\n**Example**\n\n```ts\nexample2\n```',
   )
+})
+
+test('processHoverDocs: keeps the text of {@link} tags', () => {
+  // `docs` as Twoslash returns it for:
+  // Given a seed, returns a {@link Generator}. See {@link https://example.com | Example},
+  // {@linkcode Generator}, {@link Generator the gen} and {@linkplain Generator}.
+  const docs =
+    'Given a seed, returns a \n{@link \nGenerator\n}\n. See \n{@link \nhttps://example.com Example\n}\n, \n{@linkcode \nGenerator\n}\n, \n{@link \nGenerator\nthe gen\n}\n and \n{@linkplain \nGenerator\n}\n.'
+
+  expect(processHoverDocs(docs, defaultMarkdownPatterns)).toMatchInlineSnapshot(
+    `"Given a seed, returns a \`Generator\`. See [Example](https://example.com), \`Generator\`, the gen and Generator."`,
+  )
+})
+
+test('processHoverDocs: keeps the text of {@link} tags in @example text', () => {
+  const docs =
+    'Foo\n\n**Example**\n\nuse {@link Generator} or {@link https://example.com | the site}'
+
+  expect(processHoverDocs(docs, defaultMarkdownPatterns)).toMatchInlineSnapshot(`
+    "Foo
+
+    **Example**
+
+    use \`Generator\` or [the site](https://example.com)"
+  `)
 })
