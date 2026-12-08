@@ -14,11 +14,14 @@ import {
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import * as MdRouter from '../waku/internal/middleware/md-router.js'
 import * as Config from './config.js'
+import * as Embedding from './embedding.js'
 import * as Llms from './llms.js'
 import type * as OpenApi from './openapi/index.js'
 import * as OpenApiSpec from './openapi/openapi.js'
 import * as OpenApiRegistry from './openapi/registry.js'
+import * as Retriever from './retriever.js'
 import {
+  aiSearch,
   cacheProtection,
   llms,
   openapi,
@@ -376,6 +379,64 @@ describe('openapi modules', () => {
       await server.close()
       OpenApiRegistry.invalidate()
     }
+  })
+})
+
+describe('aiSearch server manifest', () => {
+  test('resolves the emitted gzipped manifest relative to its server chunk', async () => {
+    const rootDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-ai-manifest-')))
+    tempDirs.add(rootDir)
+    await fs.mkdir(path.join(rootDir, 'src/pages'), { recursive: true })
+    await fs.writeFile(
+      path.join(rootDir, 'src/pages/index.mdx'),
+      '# Hello\n\nBundled AI search content.\n',
+    )
+    await fs.writeFile(
+      path.join(rootDir, 'server.js'),
+      `export const load = async () => (await import('virtual:vocs/ai-search-manifest')).getAiSearchManifest()\n`,
+    )
+
+    const config = Config.define({
+      rootDir,
+      srcDir: 'src',
+      outDir: 'dist',
+      basePath: '/docs',
+      title: 'Docs',
+      ai: {
+        retriever: Retriever.local({
+          embedding: Embedding.mock({ dimensions: 16 }),
+          cache: false,
+        }),
+      },
+    })
+
+    await build({
+      root: rootDir,
+      base: '/docs/',
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [aiSearch(config)],
+      build: { ssr: 'server.js', ssrEmitAssets: true, outDir: 'dist/server' },
+    })
+
+    const serverDir = path.join(rootDir, 'dist/server')
+    const builtFiles = await fs.readdir(serverDir, { recursive: true })
+    const manifestChunk = builtFiles.find(
+      (file) => file.includes('ai-search-manifest') && file.endsWith('.mjs'),
+    )
+    if (!manifestChunk) throw new Error('Expected emitted ai-search-manifest chunk')
+    const chunkCode = await fs.readFile(path.join(serverDir, manifestChunk), 'utf-8')
+    expect(chunkCode).toMatch(
+      /new URL\("\.\/ai-search-manifest\.json-[^"]+\.gz",\s*import\.meta\.url\)/,
+    )
+
+    const { load } = (await import(path.join(serverDir, 'server.mjs'))) as {
+      load: () => Promise<string | undefined>
+    }
+    const raw = await load()
+    if (!raw) throw new Error('Expected AI search manifest payload')
+    const parsed = JSON.parse(raw) as Retriever.IndexManifest
+    expect(parsed.chunks.length).toBeGreaterThan(0)
   })
 })
 

@@ -32,6 +32,50 @@ export const tailwind = tailwindcss as unknown as (opts?: TailwindOptions) => Pl
 
 const logger = createLogger(undefined, { allowClearScreen: false, prefix: '[vocs]' })
 
+let serverAssetSeq = 0
+
+/**
+ * Emits a gzipped asset into the server build and resolves its path relative to
+ * whichever chunk imports it during `renderChunk`.
+ *
+ * Avoids `import.meta.ROLLUP_FILE_URL_<ref>`, which Vite 8.3+'s `vite:asset`
+ * `resolveFileUrl` hook rewrites to a web path (`"/assets/..."`) rather than a
+ * `file://` URL, breaking `new URL(...)` / `fs.readFileSync` at runtime.
+ */
+function createServerAssetEmitter() {
+  const refs = new Map<string, string>()
+
+  return {
+    emit(
+      context: {
+        emitFile: (file: { type: 'asset'; name: string; source: Uint8Array }) => string
+      },
+      name: string,
+      source: Uint8Array,
+    ) {
+      const ref = context.emitFile({ type: 'asset', name, source })
+      const token = `__VOCS_SERVER_ASSET_${serverAssetSeq++}__`
+      refs.set(token, ref)
+      return token
+    },
+    renderChunk(
+      context: { getFileName: (ref: string) => string },
+      code: string,
+      chunkFileName: string,
+    ) {
+      let next = code
+      for (const [token, ref] of refs) {
+        if (!next.includes(token)) continue
+        const target = context.getFileName(ref)
+        let relative = path.posix.relative(path.posix.dirname(chunkFileName), target)
+        if (!relative.startsWith('.')) relative = `./${relative}`
+        next = next.replaceAll(token, JSON.stringify(relative))
+      }
+      return next === code ? null : { code: next, map: null }
+    },
+  }
+}
+
 export function fileBoundaries(config: Config.Config): PluginOption {
   return {
     name: 'vocs:file-boundaries',
@@ -900,6 +944,7 @@ export function aiSearch(config: Config.Config): PluginOption {
   let mode: 'development' | 'production' = 'development'
   let manifestPromise: Promise<Retriever.IndexManifest> | undefined
   let publicHash: string | undefined
+  const serverAssets = createServerAssetEmitter()
 
   function toPublicManifest(manifest: Retriever.IndexManifest): Retriever.IndexManifest {
     // Strip full chunk text — the browser artifact only needs snippets.
@@ -990,16 +1035,16 @@ export function aiSearch(config: Config.Config): PluginOption {
         const manifest = await buildManifest()
         // Emit as a gzipped asset. Inlining the JSON into the chunk bloats
         // server bundles (manifests can be tens of MB).
-        const ref = this.emitFile({
-          type: 'asset',
-          name: 'ai-search-manifest.json.gz',
-          source: gzipSync(JSON.stringify(manifest), { level: 9 }),
-        })
+        const assetPath = serverAssets.emit(
+          this,
+          'ai-search-manifest.json.gz',
+          gzipSync(JSON.stringify(manifest), { level: 9 }),
+        )
         return `
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 export const getAiSearchManifest = async () =>
-  gunzipSync(readFileSync(new URL(import.meta.ROLLUP_FILE_URL_${ref}))).toString('utf8')
+  gunzipSync(readFileSync(new URL(${assetPath}, import.meta.url))).toString('utf8')
 `
       }
 
@@ -1016,6 +1061,9 @@ export const getAiSearchManifest = async () =>
 
       const base = basePath.endsWith('/') ? basePath : `${basePath}/`
       return `export const getAiSearchIndex = async () => await (await fetch("${base}assets/ai-search-index-${publicHash}.json")).text()`
+    },
+    renderChunk(code, chunk) {
+      return serverAssets.renderChunk(this, code, chunk.fileName)
     },
     async writeBundle(options) {
       if (!exposePublic) return
