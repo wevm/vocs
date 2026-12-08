@@ -1,10 +1,18 @@
-import * as fs from 'node:fs/promises'
-import * as path from 'node:path'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import { z } from 'zod'
 import type { Config } from './config.js'
 import type * as McpSource from './mcp-source.js'
 import * as Retriever from './retriever.js'
+
+export type Page = {
+  path: string
+  title: string
+  description?: string | undefined
+  content: string
+}
+
+export type PageLoader = () => Promise<readonly Page[] | undefined>
 
 /**
  * MCP (Model Context Protocol) server configuration and tools.
@@ -40,6 +48,32 @@ export type McpConfig = {
 }
 
 /**
+ * Handle a `POST /api/mcp` request using stateless Streamable HTTP.
+ */
+export async function handleRequest(
+  request: Request,
+  config: Config,
+  options: createServer.Options = {},
+): Promise<Response> {
+  if (!config.mcp?.enabled) {
+    return Response.json({ error: 'MCP not enabled' }, { status: 404 })
+  }
+
+  // Omit `sessionIdGenerator` for stateless mode across serverless instances.
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    enableJsonResponse: true,
+  })
+  const server = createServer(config, options)
+  await server.connect(transport)
+  try {
+    return await transport.handleRequest(request)
+  } finally {
+    await transport.close()
+    await server.close()
+  }
+}
+
+/**
  * Create an MCP server instance with all documentation tools registered.
  */
 export function createServer(config: Config, options: createServer.Options = {}): McpServer {
@@ -51,7 +85,11 @@ export function createServer(config: Config, options: createServer.Options = {})
     { capabilities: { logging: {} } },
   )
 
-  const pagesDir = path.resolve(config.rootDir, config.srcDir, config.pagesDir)
+  let loadedPages: Promise<readonly Page[] | undefined> | undefined
+  const resolvePages = async () => {
+    loadedPages ??= options.loadPages?.()
+    return (await loadedPages) ?? []
+  }
 
   server.registerTool(
     'list_pages',
@@ -60,16 +98,8 @@ export function createServer(config: Config, options: createServer.Options = {})
       inputSchema: {},
     },
     async () => {
-      const pages = await Array.fromAsync(fs.glob(`${pagesDir}/**/*.{md,mdx}`))
-
-      const results = pages.map((page) => {
-        const relativePath = page
-          .replace(pagesDir, '')
-          .replace(/\.mdx?$/, '')
-          .replace(/\/$/, '')
-          .replace(/index$/, '')
-        return relativePath || '/'
-      })
+      const pages = await resolvePages()
+      const results = pages.map((page) => page.path)
 
       return {
         content: [{ type: 'text', text: JSON.stringify(results, null, 2) }],
@@ -86,14 +116,10 @@ export function createServer(config: Config, options: createServer.Options = {})
       },
     },
     async ({ pagePath }) => {
-      const possiblePaths = pageFilesUnder(pagesDir, pagePath)
-
-      for (const filePath of possiblePaths) {
-        try {
-          const content = await fs.readFile(filePath, 'utf-8')
-          return { content: [{ type: 'text', text: content }] }
-        } catch {}
-      }
+      const normalized = `/${pagePath.replace(/^\/+|\/+$/g, '')}`
+      const pages = await resolvePages()
+      const page = pages.find((candidate) => candidate.path === normalized)
+      if (page) return { content: [{ type: 'text', text: page.content }] }
 
       return {
         content: [{ type: 'text', text: `Page not found: ${pagePath}` }],
@@ -134,23 +160,15 @@ export function createServer(config: Config, options: createServer.Options = {})
       }
 
       const lowerQuery = query.toLowerCase()
-      const pages = await Array.fromAsync(fs.glob(`${pagesDir}/**/*.{md,mdx}`))
-
+      const pages = await resolvePages()
       const results: { path: string; snippet: string }[] = []
 
       for (const page of pages) {
-        const content = await fs.readFile(page, 'utf-8')
-        if (content.toLowerCase().includes(lowerQuery)) {
-          const lines = content.split('\n')
+        if (page.content.toLowerCase().includes(lowerQuery)) {
+          const lines = page.content.split('\n')
           const matchLine = lines.find((line) => line.toLowerCase().includes(lowerQuery))
-          const relativePath = page
-            .replace(pagesDir, '')
-            .replace(/\.mdx?$/, '')
-            .replace(/\/$/, '')
-            .replace(/index$/, '')
-
           results.push({
-            path: relativePath || '/',
+            path: page.path,
             snippet: matchLine?.trim().slice(0, 200) || '',
           })
         }
@@ -375,20 +393,6 @@ export function createServer(config: Config, options: createServer.Options = {})
   return server
 }
 
-function pageFilesUnder(pagesDir: string, pagePath: string): string[] {
-  const relative = pagePath.replace(/^\/+/, '')
-  const root = path.resolve(pagesDir)
-  const prefix = root.endsWith(path.sep) ? root : `${root}${path.sep}`
-  return [
-    path.join(pagesDir, `${relative}.mdx`),
-    path.join(pagesDir, `${relative}.md`),
-    path.join(pagesDir, relative, 'index.mdx'),
-    path.join(pagesDir, relative, 'index.md'),
-  ]
-    .map((candidate) => path.resolve(candidate))
-    .filter((resolved) => resolved === root || resolved.startsWith(prefix))
-}
-
 function resolvePageUrl(config: Pick<Config, 'basePath' | 'baseUrl'>, pagePath: string) {
   const baseUrl = config.baseUrl?.replace(/\/$/, '') ?? ''
   const basePathValue = config.basePath.replace(/^\/+|\/+$/g, '')
@@ -401,5 +405,7 @@ export declare namespace createServer {
   type Options = {
     /** Source of the prebuilt AI search manifest (e.g. baked into the server bundle). */
     loadManifest?: Retriever.ManifestLoader | undefined
+    /** Source of the rendered documentation pages (e.g. baked into the server bundle). */
+    loadPages?: PageLoader | undefined
   }
 }

@@ -14,6 +14,7 @@ import * as Icons from './icons.js'
 import * as Langs from './langs.js'
 import * as Llms from './llms.js'
 import * as MarkdownOutput from './markdown-output.js'
+import type * as Mcp from './mcp.js'
 import * as Mdx from './mdx.js'
 import type * as OpenApi from './openapi/index.js'
 import * as OpenApiRegistry from './openapi/registry.js'
@@ -263,9 +264,16 @@ export function gitDates(): PluginOption {
   }
 }
 
+const mcpDevDocsSymbol = Symbol.for('vocs.mcp.devDocs')
+
 export function llms(config: Config.Config): PluginOption {
   const { description, title } = config
+  const mcpDocsModuleId = 'virtual:vocs/mcp-docs'
+  const resolvedMcpDocsModuleId = `\0${mcpDocsModuleId}`
+  const pagePrelude = Llms.getMarkdownPagePrelude(config)
+  const serverAssets = createServerAssetEmitter()
   let viteConfig: ResolvedConfig
+  let builtContent: ReturnType<typeof buildLlmsContent> | undefined
 
   const { rehypePlugins, remarkPlugins } = Mdx.getCompileOptions('txt', config)
 
@@ -281,7 +289,7 @@ export function llms(config: Config.Config): PluginOption {
       pages: [...openapiPages, ...pages],
       title,
       description,
-      pagePrelude: Llms.getMarkdownPagePrelude(config),
+      pagePrelude,
       rehypePlugins,
       remarkPlugins,
       sidebar: config.sidebar,
@@ -296,11 +304,64 @@ export function llms(config: Config.Config): PluginOption {
     })
   }
 
+  function getBuiltContent() {
+    builtContent ??= buildLlmsContent()
+    return builtContent
+  }
+
+  function toMcpPages(content: Awaited<ReturnType<typeof buildLlmsContent>>): Mcp.Page[] {
+    const prefix = pagePrelude ? `${pagePrelude}\n\n` : ''
+    return content.results.map(
+      ({ path: pagePath, title: pageTitle, description: pageDescription, content: body }) => ({
+        path: pagePath,
+        title: pageTitle,
+        ...(pageDescription ? { description: pageDescription } : {}),
+        content: prefix && body.startsWith(prefix) ? body.slice(prefix.length) : body,
+      }),
+    )
+  }
+
   return {
     name: 'vocs:llms',
     enforce: 'post',
     configResolved(config) {
       viteConfig = config
+      builtContent = undefined
+    },
+    resolveId(id) {
+      if (id === mcpDocsModuleId) return resolvedMcpDocsModuleId
+      return
+    },
+    async load(id) {
+      if (id !== resolvedMcpDocsModuleId) return
+      if (!config.mcp?.enabled) return 'export const getMcpDocs = async () => undefined'
+      if (viteConfig.command === 'serve') {
+        const globals = globalThis as {
+          [mcpDevDocsSymbol]?: Record<string, () => Promise<Mcp.Page[]>>
+        }
+        const store = globals[mcpDevDocsSymbol] ?? {}
+        globals[mcpDevDocsSymbol] = store
+        store[viteConfig.root] = async () => toMcpPages(await buildLlmsContent())
+        return `export const getMcpDocs = async () => globalThis[Symbol.for('vocs.mcp.devDocs')][${JSON.stringify(viteConfig.root)}]()`
+      }
+      const pages = toMcpPages(await getBuiltContent())
+      const assetPath = serverAssets.emit(
+        this,
+        'mcp-docs.json.gz',
+        gzipSync(JSON.stringify(pages), { level: 9 }),
+      )
+      return [
+        `import { readFileSync } from 'node:fs'`,
+        `import { gunzipSync } from 'node:zlib'`,
+        `let cached`,
+        `export const getMcpDocs = async () => {`,
+        `  cached ??= JSON.parse(gunzipSync(readFileSync(new URL(${assetPath}, import.meta.url))).toString('utf8'))`,
+        `  return cached`,
+        `}`,
+      ].join('\n')
+    },
+    renderChunk(code, chunk) {
+      return serverAssets.renderChunk(this, code, chunk.fileName)
     },
     configureServer(server) {
       let content: Awaited<ReturnType<typeof buildLlmsContent>> | undefined
@@ -333,7 +394,7 @@ export function llms(config: Config.Config): PluginOption {
     },
     async writeBundle() {
       if (this.environment.name !== 'client') return
-      const content = await buildLlmsContent()
+      const content = await getBuiltContent()
       const message = MarkdownOutput.format(content.report)
       if (content.report.diagnostics.length && content.report.validation === 'fail')
         this.error(message)

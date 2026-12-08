@@ -10,6 +10,23 @@ import type * as Feedback from './feedback.js'
 import * as Mcp from './mcp.js'
 import * as Retriever from './retriever.js'
 
+const fixturePages: Mcp.Page[] = [
+  {
+    path: '/',
+    title: 'Getting Started',
+    description: 'Overview of the documentation framework.',
+    content: '# Getting Started\n\nVocs is a documentation framework powered by Vite.\n',
+  },
+  {
+    path: '/deploy',
+    title: 'Deployment',
+    description: 'Publish your documentation site to production hosting.',
+    content: '# Deployment\n\nPublish your documentation site to production hosting.\n',
+  },
+]
+
+const loadFixturePages: Mcp.PageLoader = async () => fixturePages
+
 let dir: string
 
 beforeEach(() => {
@@ -44,10 +61,58 @@ function resultText(result: Awaited<ReturnType<Client['callTool']>>): string {
   return content[0]?.text ?? ''
 }
 
+function mcpPost(body: unknown, headers: Record<string, string> = {}) {
+  return new Request('https://docs.example.com/api/mcp', {
+    method: 'POST',
+    headers: {
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+      ...headers,
+    },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+}
+
+describe('list_pages', () => {
+  it('lists bundled page paths without disk access', async () => {
+    const config = Config.define({ rootDir: '/nonexistent-dir', mcp: { enabled: true } })
+    const server = Mcp.createServer(config, { loadPages: loadFixturePages })
+    const client = await connect(server)
+    const result = await client.callTool({ name: 'list_pages', arguments: {} })
+
+    expect(result.isError).not.toBe(true)
+    expect(JSON.parse(resultText(result))).toEqual(['/', '/deploy'])
+  })
+
+  it('defers loadPages until a tool runs and surfaces loader errors', async () => {
+    const loadPages = vi.fn(loadFixturePages)
+    const config = Config.define({ rootDir: '/nonexistent-dir', mcp: { enabled: true } })
+    const server = Mcp.createServer(config, { loadPages })
+    const client = await connect(server)
+
+    await client.listTools()
+    expect(loadPages).not.toHaveBeenCalled()
+
+    await client.callTool({ name: 'list_pages', arguments: {} })
+    await client.callTool({ name: 'read_page', arguments: { pagePath: '/deploy' } })
+    expect(loadPages).toHaveBeenCalledTimes(1)
+
+    const failingServer = Mcp.createServer(config, {
+      loadPages: async () => {
+        throw new Error('ENOENT: missing mcp-docs.json.gz')
+      },
+    })
+    const failingClient = await connect(failingServer)
+    const result = await failingClient.callTool({ name: 'list_pages', arguments: {} })
+    expect(result.isError).toBe(true)
+    expect(resultText(result)).toContain('mcp-docs.json.gz')
+  })
+})
+
 describe('read_page', () => {
-  it('reads a page by its documented slash path', async () => {
-    const config = Config.define({ rootDir: dir, mcp: { enabled: true } })
-    const server = Mcp.createServer(config)
+  it('reads a bundled page by its documented slash path without disk access', async () => {
+    const config = Config.define({ rootDir: '/nonexistent-dir', mcp: { enabled: true } })
+    const server = Mcp.createServer(config, { loadPages: loadFixturePages })
     const client = await connect(server)
     const result = await client.callTool({
       name: 'read_page',
@@ -58,30 +123,17 @@ describe('read_page', () => {
     expect(resultText(result)).toContain('Publish your documentation site')
   })
 
-  it('does not read files outside the pages directory', async () => {
-    const secret = path.join(dir, 'secret.mdx')
-    fs.writeFileSync(secret, 'SECRET_OUTSIDE_PAGES\n')
-
+  it('returns an error for unknown paths', async () => {
     const config = Config.define({ rootDir: dir, mcp: { enabled: true } })
-    const server = Mcp.createServer(config)
+    const server = Mcp.createServer(config, { loadPages: loadFixturePages })
     const client = await connect(server)
 
-    const traversal = await client.callTool({
+    const result = await client.callTool({
       name: 'read_page',
-      arguments: { pagePath: '../../secret' },
+      arguments: { pagePath: '/does-not-exist' },
     })
-    expect(traversal.isError).toBe(true)
-    expect(resultText(traversal)).toBe('Page not found: ../../secret')
-    expect(resultText(traversal)).not.toContain('SECRET_OUTSIDE_PAGES')
-
-    const absolute = secret.replace(/\.mdx$/, '')
-    const absResult = await client.callTool({
-      name: 'read_page',
-      arguments: { pagePath: absolute },
-    })
-    expect(absResult.isError).toBe(true)
-    expect(resultText(absResult)).toBe(`Page not found: ${absolute}`)
-    expect(resultText(absResult)).not.toContain('SECRET_OUTSIDE_PAGES')
+    expect(result.isError).toBe(true)
+    expect(resultText(result)).toBe('Page not found: /does-not-exist')
   })
 })
 
@@ -99,7 +151,10 @@ describe('search_docs', () => {
     const manifest = await Retriever.buildIndex(config)
     Retriever._resetServerIndexCache()
 
-    const server = Mcp.createServer(config, { loadManifest: async () => manifest })
+    const server = Mcp.createServer(config, {
+      loadManifest: async () => manifest,
+      loadPages: loadFixturePages,
+    })
     const client = await connect(server)
     const result = await client.callTool({
       name: 'search_docs',
@@ -117,10 +172,10 @@ describe('search_docs', () => {
     expect(results.some((r) => r.path.includes('/deploy'))).toBe(true)
   })
 
-  it('falls back to a substring scan without a retriever', async () => {
-    const config = Config.define({ rootDir: dir })
+  it('falls back to a substring scan over bundled pages without a retriever', async () => {
+    const config = Config.define({ rootDir: '/nonexistent-dir' })
 
-    const server = Mcp.createServer(config)
+    const server = Mcp.createServer(config, { loadPages: loadFixturePages })
     const client = await connect(server)
     const result = await client.callTool({
       name: 'search_docs',
@@ -131,6 +186,89 @@ describe('search_docs', () => {
     expect(results).toHaveLength(1)
     expect(results[0]?.path).toBe('/deploy')
     expect(results[0]?.snippet).toContain('production hosting')
+  })
+})
+
+describe('handleRequest (stateless Streamable HTTP)', () => {
+  it('returns 404 when MCP is not enabled', async () => {
+    const config = Config.define({ rootDir: '/nonexistent-dir' })
+    const response = await Mcp.handleRequest(
+      mcpPost({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      config,
+    )
+    expect(response.status).toBe(404)
+  })
+
+  it('handles initialize, notifications/initialized (#484), tools/list, and tools/call statelessly', async () => {
+    const config = Config.define({
+      rootDir: '/nonexistent-dir',
+      mcp: { enabled: true },
+    })
+    const loadPages = vi.fn(loadFixturePages)
+
+    const init = await Mcp.handleRequest(
+      mcpPost({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-06-18',
+          capabilities: {},
+          clientInfo: { name: 'test', version: '1.0.0' },
+        },
+      }),
+      config,
+      { loadPages },
+    )
+    expect(init.status).toBe(200)
+    expect(init.headers.get('mcp-session-id')).toBeNull()
+
+    const ack = await Mcp.handleRequest(
+      mcpPost({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+      config,
+      { loadPages },
+    )
+    expect(ack.status).toBe(202)
+
+    const toolsList = await Mcp.handleRequest(
+      mcpPost(
+        { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+        { 'mcp-session-id': 'stale-session-from-another-instance' },
+      ),
+      config,
+      { loadPages },
+    )
+    expect(toolsList.status).toBe(200)
+    const toolsJson = (await toolsList.json()) as { result: { tools: { name: string }[] } }
+    expect(toolsJson.result.tools.map((t) => t.name)).toEqual([
+      'list_pages',
+      'read_page',
+      'search_docs',
+    ])
+    expect(loadPages).not.toHaveBeenCalled()
+
+    const call = await Mcp.handleRequest(
+      mcpPost({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'read_page', arguments: { pagePath: '/deploy' } },
+      }),
+      config,
+      { loadPages },
+    )
+    expect(call.status).toBe(200)
+    const callJson = (await call.json()) as {
+      result: { content: { type: string; text: string }[] }
+    }
+    expect(callJson.result.content[0]?.text).toContain('# Deployment')
+    expect(loadPages).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns 400 on invalid JSON', async () => {
+    const config = Config.define({ rootDir: '/nonexistent-dir', mcp: { enabled: true } })
+    const invalid = await Mcp.handleRequest(mcpPost('{not-json'), config)
+    expect(invalid.status).toBe(400)
   })
 })
 

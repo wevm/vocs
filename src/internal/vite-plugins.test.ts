@@ -382,6 +382,133 @@ describe('openapi modules', () => {
   })
 })
 
+describe('mcp docs virtual module', () => {
+  test('bundles gzipped rendered pages without the MCP prelude in production builds', async () => {
+    const rootDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-mcp-docs-')))
+    tempDirs.add(rootDir)
+    await fs.mkdir(path.join(rootDir, 'src/pages'), { recursive: true })
+    await fs.writeFile(
+      path.join(rootDir, 'src/pages/index.mdx'),
+      '---\ntitle: Quickstart\ndescription: Start quickly.\n---\n\n# Quickstart\n\nHello MCP.\n',
+    )
+    await fs.writeFile(
+      path.join(rootDir, 'server.js'),
+      `export const load = async () => (await import('virtual:vocs/mcp-docs')).getMcpDocs()\n`,
+    )
+
+    const config = Config.define({
+      rootDir,
+      srcDir: 'src',
+      outDir: 'dist',
+      title: 'Docs',
+      baseUrl: 'https://docs.example.com',
+      codeHighlight: { langs: [] },
+      mcp: { enabled: true },
+    })
+
+    await build({
+      root: rootDir,
+      base: '/docs/',
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [llms(config)],
+      build: { ssr: 'server.js', ssrEmitAssets: true, outDir: 'dist/server' },
+    })
+
+    // Delete source pages before importing the built server bundle to ensure runtime reads only the bundle.
+    await fs.rm(path.join(rootDir, 'src'), { recursive: true, force: true })
+
+    const { load } = (await import(path.join(rootDir, 'dist/server/server.mjs'))) as {
+      load: () => Promise<
+        { path: string; title: string; description?: string; content: string }[] | undefined
+      >
+    }
+    const pages = await load()
+    expect(pages).toHaveLength(1)
+    expect(pages?.[0]).toMatchObject({
+      path: '/',
+      title: 'Quickstart',
+      description: 'Start quickly.',
+    })
+    expect(pages?.[0]?.content).toContain('# Quickstart')
+    expect(pages?.[0]?.content).not.toContain('search_docs')
+  })
+
+  test('returns undefined when MCP is disabled', async () => {
+    const rootDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-mcp-disabled-')),
+    )
+    tempDirs.add(rootDir)
+    await fs.mkdir(path.join(rootDir, 'src/pages'), { recursive: true })
+    await fs.writeFile(path.join(rootDir, 'src/pages/index.mdx'), '# Hello\n')
+    await fs.writeFile(
+      path.join(rootDir, 'server.js'),
+      `export const load = async () => (await import('virtual:vocs/mcp-docs')).getMcpDocs()\n`,
+    )
+
+    const config = Config.define({
+      rootDir,
+      srcDir: 'src',
+      outDir: 'dist',
+      title: 'Docs',
+      codeHighlight: { langs: [] },
+    })
+
+    await build({
+      root: rootDir,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [llms(config)],
+      build: { ssr: 'server.js', ssrEmitAssets: true, outDir: 'dist/server' },
+    })
+
+    const { load } = (await import(path.join(rootDir, 'dist/server/server.mjs'))) as {
+      load: () => Promise<unknown>
+    }
+    expect(await load()).toBeUndefined()
+  })
+
+  test('loads rendered pages dynamically in dev mode', async () => {
+    const rootDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-mcp-dev-')))
+    tempDirs.add(rootDir)
+    await fs.mkdir(path.join(rootDir, 'src/pages'), { recursive: true })
+    await fs.writeFile(
+      path.join(rootDir, 'src/pages/index.mdx'),
+      '---\ntitle: Dev Page\n---\n\n# Dev Page\n\nLive content.\n',
+    )
+
+    const config = Config.define({
+      rootDir,
+      srcDir: 'src',
+      title: 'Docs',
+      codeHighlight: { langs: [] },
+      mcp: { enabled: true },
+    })
+
+    const server = await createServer({
+      root: rootDir,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [llms(config)],
+      server: { middlewareMode: true, ws: false },
+    })
+    try {
+      const environment = server.environments.ssr
+      if (!isRunnableDevEnvironment(environment)) throw new Error('expected a runnable environment')
+      const { getMcpDocs } = (await environment.runner.import('virtual:vocs/mcp-docs')) as {
+        getMcpDocs: () => Promise<{ path: string; title: string; content: string }[]>
+      }
+      const pages = await getMcpDocs()
+      expect(pages).toHaveLength(1)
+      expect(pages[0]?.title).toBe('Dev Page')
+      expect(pages[0]?.content).toContain('Live content.')
+      expect(pages[0]?.content).not.toContain('search_docs')
+    } finally {
+      await server.close()
+    }
+  })
+})
+
 describe('aiSearch server manifest', () => {
   test('resolves the emitted gzipped manifest relative to its server chunk', async () => {
     const rootDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-ai-manifest-')))
@@ -437,6 +564,59 @@ describe('aiSearch server manifest', () => {
     if (!raw) throw new Error('Expected AI search manifest payload')
     const parsed = JSON.parse(raw) as Retriever.IndexManifest
     expect(parsed.chunks.length).toBeGreaterThan(0)
+  })
+
+  test('resolves distinct assets when aiSearch and llms both bundle server assets', async () => {
+    const rootDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'vocs-both-server-assets-')),
+    )
+    tempDirs.add(rootDir)
+    await fs.mkdir(path.join(rootDir, 'src/pages'), { recursive: true })
+    await fs.writeFile(
+      path.join(rootDir, 'src/pages/index.mdx'),
+      '---\ntitle: Combined\n---\n\n# Combined\n\nBoth MCP and AI search enabled.\n',
+    )
+    await fs.writeFile(
+      path.join(rootDir, 'server.js'),
+      [
+        `export const loadAi = async () => (await import('virtual:vocs/ai-search-manifest')).getAiSearchManifest()`,
+        `export const loadMcp = async () => (await import('virtual:vocs/mcp-docs')).getMcpDocs()`,
+      ].join('\n'),
+    )
+
+    const config = Config.define({
+      rootDir,
+      srcDir: 'src',
+      outDir: 'dist',
+      title: 'Docs',
+      codeHighlight: { langs: [] },
+      mcp: { enabled: true },
+      ai: {
+        retriever: Retriever.local({
+          embedding: Embedding.mock({ dimensions: 16 }),
+          cache: false,
+        }),
+      },
+    })
+
+    await build({
+      root: rootDir,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [aiSearch(config), llms(config)],
+      build: { ssr: 'server.js', ssrEmitAssets: true, outDir: 'dist/server' },
+    })
+
+    const { loadAi, loadMcp } = (await import(path.join(rootDir, 'dist/server/server.mjs'))) as {
+      loadAi: () => Promise<string | undefined>
+      loadMcp: () => Promise<{ path: string; title: string }[] | undefined>
+    }
+    const aiRaw = await loadAi()
+    const mcpPages = await loadMcp()
+    if (!aiRaw) throw new Error('Expected AI search manifest payload')
+    expect((JSON.parse(aiRaw) as Retriever.IndexManifest).chunks.length).toBeGreaterThan(0)
+    expect(Array.isArray(mcpPages)).toBe(true)
+    expect(mcpPages?.[0]).toMatchObject({ path: '/', title: 'Combined' })
   })
 })
 
