@@ -50,6 +50,10 @@ declare module 'virtual:vocs/ai-search-manifest' {
   export function getAiSearchManifest(): Promise<string | undefined>
 }
 
+declare module 'virtual:vocs/mcp-docs' {
+  export function getMcpDocs(): Promise<import('./internal/mcp.js').Page[] | undefined>
+}
+
 declare module 'virtual:vocs/group-icons.css' {}
 
 declare module 'virtual:vocs/group-icons.css?inline' {

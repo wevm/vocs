@@ -7,8 +7,8 @@ import { Card, Cards } from 'vocs'
 Vocs includes a built-in [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server. When enabled, AI clients can read, search, and browse your docs — and optionally source repositories you choose to expose — from a single endpoint at `/api/mcp`.
 
 Documentation and source-code tools are read-only. When page feedback is configured, Vocs also
-exposes an additive `submit_feedback` tool. Vocs supports Streamable HTTP (`POST /api/mcp`) and
-the older HTTP+SSE transport (`GET /api/mcp`).
+exposes an additive `submit_feedback` tool. Vocs serves a stateless Streamable HTTP endpoint at
+`POST /api/mcp`.
 
 ## Setup
 
@@ -109,7 +109,7 @@ McpSource.from({
 ## Tips
 
 - The MCP server only exposes paths you explicitly configure. If your site is private, put it behind your existing auth layer.
-- `search_docs` is text search over page files, not a semantic embedding index.
+- `search_docs` uses your configured AI retriever when enabled, falling back to text search over the bundled Markdown pages.
 - Local URLs like `http://localhost:5173/api/mcp` only work if the client runs on the same machine. For remote clients, deploy first or expose your dev server through a secure tunnel.
 
 ## See More
