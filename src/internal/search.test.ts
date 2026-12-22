@@ -40,6 +40,23 @@ Some text.
     expect(sections.length).toBe(1)
   })
 
+  it('indexes included code instead of snippet markers', () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vocs-search-includes-'))
+    try {
+      fs.mkdirSync(path.join(rootDir, 'src'))
+      fs.writeFileSync(path.join(rootDir, 'src/example.ts'), 'export const value = 42')
+      const content = `# Example
+
+\`\`\`ts
+// [!include ~/example.ts]
+\`\`\``
+      const [section] = Search.extract(content, Config.define({ rootDir })).sections
+      expect(section?.text.trim()).toBe('export const value = 42')
+    } finally {
+      fs.rmSync(rootDir, { force: true, recursive: true })
+    }
+  })
+
   it('strips inline twoslash cache comments from code blocks', () => {
     const content = `
 # Getting Started

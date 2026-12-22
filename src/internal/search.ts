@@ -17,6 +17,7 @@ import * as MarkdownImports from './markdown-imports.js'
 import {
   extractSubheading,
   getPhrasingContentText,
+  remarkFilename,
   remarkPrompt,
   remarkStripInlineCache,
 } from './mdx.js'
@@ -328,10 +329,15 @@ export function extract(source: string, config: Config.Config): extract.ReturnTy
     [remarkPrompt, { output: 'code' }] as Pluggable,
     remarkGfm,
     remarkStripJsx,
-    remarkStripDirectives,
     // Persisted twoslash cache comments are giant base64 blobs; without this
     // they leak into section text (and search snippets/embeddings).
     remarkStripInlineCache,
+    // Resolve virtual files while their code groups are still present.
+    [
+      remarkFilename,
+      { output: 'markdown', rootDir: config.rootDir, srcDir: config.srcDir },
+    ] as Pluggable,
+    remarkStripDirectives,
     // User plugins extend the parser (e.g. `remark-math`) so syntax
     // recognized in the React build also parses during indexing.
     ...(config.markdown?.remarkPlugins ?? []),
