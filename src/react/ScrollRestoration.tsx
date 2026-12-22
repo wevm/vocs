@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { useRouter } from 'waku'
 import { currentHashId, revealAnchor } from './internal/openapi/anchor-navigation.client.js'
 
@@ -14,6 +14,7 @@ export function ScrollRestoration() {
   const prevHash = useRef<string | null>(null)
   const prevPath = useRef<string | null>(null)
   const isPopstate = useRef(false)
+  const pathChanged = useRef(false)
 
   // Load saved positions and listen to browser events
   useEffect(() => {
@@ -34,7 +35,7 @@ export function ScrollRestoration() {
     // Waku no longer exposes route change events, so keep the current position
     // updated as the user scrolls instead of waiting for navigation to start.
     function handleScroll() {
-      if (prevPath.current !== null) {
+      if (prevPath.current !== null && !pathChanged.current) {
         savedPositions.current[prevPath.current] = window.scrollY
       }
     }
@@ -58,6 +59,13 @@ export function ScrollRestoration() {
     }
   }, [])
 
+  // Waku scrolls the new page to the top before `prevPath` updates, so skip
+  // saving until the path effect below has run.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: path marks the route change
+  useLayoutEffect(() => {
+    pathChanged.current = true
+  }, [path])
+
   // Handle hash changes (same-page anchor navigation)
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -78,8 +86,11 @@ export function ScrollRestoration() {
 
     const hash = currentHashId(router.hash)
 
+    // On first load, keep the position the browser (or the reader) already set.
     // Restore saved position only on back/forward, otherwise scroll to top or hash
-    if (isPopstate.current) {
+    if (prevPath.current === null) {
+      savedPositions.current[path] = window.scrollY
+    } else if (isPopstate.current) {
       const savedY = savedPositions.current[path]
       if (typeof savedY === 'number') window.scrollTo(0, savedY)
       else window.scrollTo(0, 0)
@@ -92,6 +103,7 @@ export function ScrollRestoration() {
     }
 
     prevPath.current = path
+    pathChanged.current = false
   }, [path, router.hash])
 
   return null
