@@ -870,6 +870,7 @@ Child prose.
 
     try {
       fs.mkdirSync(path.join(rootDir, 'src/snippets'), { recursive: true })
+      fs.writeFileSync(path.join(rootDir, 'outside.sh'), 'outside source directory')
       fs.writeFileSync(
         path.join(rootDir, 'src/snippets/forge-test.sh'),
         `// [!region command]
@@ -891,8 +892,12 @@ Ran 2 tests
 title: Testing
 ---
 
-\`\`\`sh
+\`\`\`sh filename="command.sh"
 // [!include ~/snippets/forge-test.sh:command]
+\`\`\`
+
+\`\`\`sh
+// [!include command.sh]
 \`\`\`
 
 \`\`\`ts [config.ts]
@@ -901,6 +906,10 @@ export const value = 1
 
 \`\`\`ts
 // [!include config.ts]
+\`\`\`
+
+\`\`\`ts twoslash
+import { value } from './config'
 \`\`\`
 
 \`\`\`sh
@@ -917,13 +926,46 @@ export const value = 1
       expect(content).toContain('```sh\n$ forge test\n```')
       expect(content).not.toContain('Ran 2 tests')
       expect(content).toContain('```ts\nexport const value = 1\n```')
+      expect(content).not.toContain('[!include command.sh]')
       expect(content).not.toContain('[!include config.ts]')
+      expect(content).not.toContain('@filename:')
+      expect(content).not.toContain('outside source directory')
       expect(content).not.toContain('[!include ~/snippets')
       // Includes outside the source directory stay unexpanded.
       expect(content).toContain('// [!include ~/../outside.sh]')
     } finally {
       fs.rmSync(rootDir, { force: true, recursive: true })
     }
+  })
+
+  test('resolves duplicate include filenames within each code group', async () => {
+    const config = Config.define({})
+    const { rehypePlugins, remarkPlugins } = getCompileOptions('txt', config)
+    const group = (value: string) => `:::code-group
+
+\`\`\`ts [config.ts]
+export const value = '${value}'
+\`\`\`
+
+\`\`\`ts [example.ts]
+// [!include config.ts]
+\`\`\`
+
+:::`
+    const result = await buildLlmsContent({
+      pages: [{ path: '/groups', content: `${group('one')}\n\n${group('two')}` }],
+      title: 'My Docs',
+      rehypePlugins,
+      remarkPlugins,
+    })
+
+    const content = result.results[0]?.content
+    expect(content?.match(/export const value = '\w+'/g)).toEqual([
+      "export const value = 'one'",
+      "export const value = 'one'",
+      "export const value = 'two'",
+      "export const value = 'two'",
+    ])
   })
 
   test('strips inline twoslash cache comments from code blocks', async () => {

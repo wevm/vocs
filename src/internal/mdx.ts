@@ -326,7 +326,7 @@ export function getCompileOptions(
           remarkStripFrontmatter,
           remarkStripJs,
           remarkStripInlineCache,
-          [remarkInclude, { rootDir, srcDir }] as Pluggable,
+          [remarkFilename, { output: 'markdown', rootDir, srcDir }] as Pluggable,
           // Parse directive syntax (`::name`/`:::name`) so data-backed
           // directives can render real markdown below. Unhandled directives
           // round-trip back to their source form on stringify.
@@ -1543,7 +1543,10 @@ const titleFilenameRegex = /\[([./\w-]+\.(?:[cm]?[jt]sx?|json|sol|rs|toml|ya?ml|
  * 2. `// [!include example.ts]` markers to pull in virtual file content
  * 3. Twoslash integration: imports from virtual files inject `@filename` directives
  */
-export function remarkFilename(): remarkFilename.ReturnType {
+export function remarkFilename(options?: remarkFilename.Options): remarkFilename.ReturnType {
+  // Markdown skips Shiki's physical includes and doesn't need Twoslash imports.
+  const getPhysicalSource =
+    options?.output === 'markdown' ? Snippets.createPhysicalSourceGetter(options) : undefined
   return (tree: MdAst.Root) => {
     const allCodeNodes = getCodeNodes(tree)
     const documentVirtualFiles = getVirtualFiles(allCodeNodes)
@@ -1557,44 +1560,19 @@ export function remarkFilename(): remarkFilename.ReturnType {
       const virtualFiles = getVirtualFiles(codeNodes)
       if (virtualFiles.size === 0) return
 
-      processCodeNodes(codeNodes, virtualFiles)
+      processCodeNodes(codeNodes, virtualFiles, getPhysicalSource)
       for (const node of codeNodes) processed.add(node)
     })
 
-    if (documentVirtualFiles.size === 0) return
+    if (!getPhysicalSource && documentVirtualFiles.size === 0) return
 
     const codeNodes = allCodeNodes.filter((node) => !processed.has(node))
-    processCodeNodes(codeNodes, documentVirtualFiles)
+    processCodeNodes(codeNodes, documentVirtualFiles, getPhysicalSource)
   }
 }
 
 export declare namespace remarkFilename {
-  type ReturnType = (tree: MdAst.Root) => void
-}
-
-/**
- * Remark plugin that expands `// [!include ...]` markers in code blocks for
- * Markdown output (llms.txt, `.md` pages, search).
- *
- * The React build expands them while highlighting (`notationInclude` for `~/`
- * files, `remarkFilename` for virtual files), which Markdown output does not
- * run, so the markers would otherwise be published as-is.
- */
-export function remarkInclude(options: remarkInclude.Options): remarkInclude.ReturnType {
-  const getPhysicalSource = Snippets.createPhysicalSourceGetter(options)
-  return (tree: MdAst.Root) => {
-    const codeNodes = getCodeNodes(tree)
-    const getSource = Snippets.combineSourceGetters(
-      getPhysicalSource,
-      Snippets.createVirtualSourceGetter({ virtualFiles: getVirtualFiles(codeNodes) }),
-    )
-    for (const node of codeNodes)
-      node.value = Snippets.processIncludes({ code: node.value, getSource })
-  }
-}
-
-export declare namespace remarkInclude {
-  type Options = { rootDir: string; srcDir: string }
+  type Options = { output: 'markdown'; rootDir: string; srcDir: string }
   type ReturnType = (tree: MdAst.Root) => void
 }
 
@@ -1619,14 +1597,23 @@ function getVirtualFiles(codeNodes: MdAst.Code[]): Map<string, string> {
   return virtualFiles
 }
 
-function processCodeNodes(codeNodes: MdAst.Code[], virtualFiles: Map<string, string>) {
+function processCodeNodes(
+  codeNodes: MdAst.Code[],
+  virtualFiles: Map<string, string>,
+  getPhysicalSource?: Snippets.createPhysicalSourceGetter.ReturnType,
+) {
   const getVirtualSource = Snippets.createVirtualSourceGetter({ virtualFiles })
 
   for (const node of codeNodes) {
-    if (node.meta?.includes('twoslash')) {
+    if (getPhysicalSource && !node.value.includes('// [!include')) continue
+    if (!getPhysicalSource && node.meta?.includes('twoslash')) {
       node.value = Snippets.processImports({ code: node.value, virtualFiles })
     }
-    node.value = Snippets.processIncludes({ code: node.value, getSource: getVirtualSource })
+    // Match the React pipeline: a virtual file can itself include a physical snippet.
+    if (virtualFiles.size > 0)
+      node.value = Snippets.processIncludes({ code: node.value, getSource: getVirtualSource })
+    if (getPhysicalSource && node.value.includes('// [!include'))
+      node.value = Snippets.processIncludes({ code: node.value, getSource: getPhysicalSource })
   }
 }
 
