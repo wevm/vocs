@@ -12,6 +12,7 @@ import { inlineMarkdownComponents } from './markdown-components.js'
 import {
   getCompileOptions,
   remarkChangelogMarkdown,
+  remarkCodeNotation,
   remarkDefaultFrontmatter,
   remarkExtractFrontmatter,
   remarkFrontmatter,
@@ -29,6 +30,7 @@ const plugins = {
     remarkStripFrontmatter,
     remarkStripJs,
     remarkStripInlineCache,
+    remarkCodeNotation,
   ],
 }
 
@@ -889,6 +891,36 @@ const a = 1
     expect(result.results[0]?.content).toMatchInlineSnapshot(`
       "\`\`\`ts
       const a = 1
+      \`\`\`
+      "
+    `)
+  })
+
+  test('rewrites code notation for Markdown readers', async () => {
+    const result = await buildLlmsContent({
+      pages: [
+        {
+          path: '/code',
+          content: `---
+title: Code
+---
+
+\`\`\`ts [server.ts]
+import { a } from 'a' // [!code --]
+import { b } from 'b' // [!code ++]
+b() // [!code hl]
+\`\`\``,
+        },
+      ],
+      title: 'My Docs',
+      ...plugins,
+    })
+
+    expect(result.results[0]?.content).toMatchInlineSnapshot(`
+      "\`\`\`diff [server.ts]
+      -import { a } from 'a'
+      +import { b } from 'b'
+       b()
       \`\`\`
       "
     `)

@@ -39,6 +39,7 @@ import type { VFile } from 'vfile'
 import { createLogger } from 'vite'
 import * as yaml from 'yaml'
 import * as Changelog from './changelog.js'
+import * as CodeNotation from './code-notation.js'
 import type * as Config from './config.js'
 import * as Git from './git.js'
 import * as Icons from './icons.js'
@@ -302,6 +303,8 @@ export function getCompileOptions(
           // Output-only plugins can replace interactive MDX with a plain
           // Markdown representation without changing the rendered site.
           ...(outputRemarkPlugins ?? []),
+          // Last, so code that earlier plugins inline (such as snippet includes) is covered.
+          remarkCodeNotation,
         ],
       }
     if (type === 'react')
@@ -1383,6 +1386,21 @@ export function remarkStripInlineCache() {
   return (tree: MdAst.Root) => {
     UnistUtil.visit(tree, 'code', (node) => {
       node.value = InlineCache.stripInlineCacheComments(node.value)
+    })
+  }
+}
+
+/**
+ * Remark plugin that rewrites Shiki notation in code blocks for Markdown output: diff notation
+ * becomes a `diff` block, and presentation-only notation is removed.
+ */
+export function remarkCodeNotation() {
+  return (tree: MdAst.Root) => {
+    UnistUtil.visit(tree, 'code', (node) => {
+      const code = CodeNotation.toMarkdown(node)
+      node.lang = code.lang
+      node.meta = code.meta
+      node.value = code.value
     })
   }
 }
