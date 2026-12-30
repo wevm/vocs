@@ -288,7 +288,7 @@ test('normalizes relative links and escapes index metadata for aggregation', asy
     '](/guides/next.md)',
   )
   expect(result.results.find((page) => page.path === '/guides/start')?.content).toContain(
-    '](/guides/start#details)',
+    '](/guides/start.md#details)',
   )
   expect(result.results.find((page) => page.path === '/guides/start')?.content).toContain(
     '](/image.png)',
@@ -531,7 +531,7 @@ describe('review regressions', () => {
     const index = result.results.find((page) => page.path === '/guides')?.content
     expect(index).toContain('[Next](/guides/next.md)')
     expect(index).toContain('[Parent](/intro.md)')
-    expect(index).toContain('[Here](/guides#details)')
+    expect(index).toContain('[Here](/guides.md#details)')
     expect(index).toContain('![Image](/guides/image.png)')
     expect(index).toContain('[next]: /guides/next.md')
     expect(result.report.diagnostics).toEqual([])

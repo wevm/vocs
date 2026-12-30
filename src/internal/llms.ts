@@ -99,17 +99,23 @@ export async function buildLlmsContent(options: buildLlmsContent.Options) {
           // the standalone and full exports can retain exactly the same body.
           visit(tree, (node) => {
             if (node.type !== 'link' && node.type !== 'image' && node.type !== 'definition') return
-            if (/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(node.url)) return
-            // Index source files resolve sibling links within their directory, while
-            // fragment-only links still target the canonical page route.
-            const isIndex =
-              typeof page.content !== 'string' && /(?:^|[/\\])index\.mdx?$/.test(page.content.path)
-            const base =
-              isIndex && !node.url.startsWith('#') && !node.url.startsWith('?')
-                ? `${page.path.replace(/\/$/, '')}/`
-                : page.path
-            const url = new URL(node.url, `https://vocs.invalid${base}`)
-            node.url = `${url.pathname}${url.search}${url.hash}`
+            if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(node.url)) return
+            if (!node.url.startsWith('/')) {
+              // Index source files resolve sibling links within their directory, while
+              // fragment-only links still target the canonical page route.
+              const isIndex =
+                typeof page.content !== 'string' &&
+                /(?:^|[/\\])index\.mdx?$/.test(page.content.path)
+              const base =
+                isIndex && !node.url.startsWith('#') && !node.url.startsWith('?')
+                  ? `${page.path.replace(/\/$/, '')}/`
+                  : page.path
+              const url = new URL(node.url, `https://vocs.invalid${base}`)
+              node.url = `${url.pathname}${url.search}${url.hash}`
+            }
+            // A link to another page points at that page's Markdown, so a reader of the
+            // export can follow it without parsing HTML.
+            if (node.type !== 'image') node.url = toMarkdownUrl(node.url, seen)
           })
         })
         .process(content)
@@ -327,6 +333,20 @@ function getSidebarOrder(sidebar: Config.Config['sidebar']): Map<string, number>
   }
 
   return order
+}
+
+/** `/guide#setup` → `/guide.md#setup` when `/guide` publishes Markdown; other URLs stay. */
+function toMarkdownUrl(value: string, routes: ReadonlySet<string>): string {
+  const url = new URL(value, 'https://vocs.invalid')
+  if (url.pathname.endsWith('.md')) return value
+  let route: string
+  try {
+    route = normalizePath(decodeURI(url.pathname))
+  } catch {
+    return value
+  }
+  if (!routes.has(route)) return value
+  return `${route === '/' ? '/index' : route}.md${url.search}${url.hash}`
 }
 
 function normalizePath(path: string): string {

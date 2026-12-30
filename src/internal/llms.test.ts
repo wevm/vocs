@@ -867,6 +867,54 @@ Child prose.
     expect(result.short).toContain('- [Component](/component.md)')
   })
 
+  test('points links to other pages at their Markdown', async () => {
+    const result = await buildLlmsContent({
+      pages: [
+        { path: '/', content: '---\ntitle: Home\n---\n\nHome.' },
+        { path: '/guides', content: '---\ntitle: Guides\n---\n\nGuides.' },
+        { path: '/guides/setup', content: '---\ntitle: Setup\n---\n\nSetup.' },
+        {
+          path: '/guides/start',
+          content: `---
+title: Start
+---
+
+- [Home](/)
+- [Setup](/guides/setup#install)
+- [Sibling](setup?tab=npm)
+- [Parent](../guides/)
+- [Section](#next)
+- [Already Markdown](/guides/setup.md)
+- [App route](/dashboard)
+- [External](https://example.com/guides/setup)
+- [Protocol-relative](//example.com/guides)
+
+![Diagram](/guides/setup)`,
+        },
+      ],
+      title: 'My Docs',
+      ...plugins,
+    })
+
+    expect(
+      result.results.find((page) => page.path === '/guides/start')?.content,
+    ).toMatchInlineSnapshot(`
+        "* [Home](/index.md)
+        * [Setup](/guides/setup.md#install)
+        * [Sibling](/guides/setup.md?tab=npm)
+        * [Parent](/guides.md)
+        * [Section](/guides/start.md#next)
+        * [Already Markdown](/guides/setup.md)
+        * [App route](/dashboard)
+        * [External](https://example.com/guides/setup)
+        * [Protocol-relative](//example.com/guides)
+
+        ![Diagram](/guides/setup)
+        "
+      `)
+    expect(result.report.diagnostics).toEqual([])
+  })
+
   test('strips inline twoslash cache comments from code blocks', async () => {
     const result = await buildLlmsContent({
       pages: [
